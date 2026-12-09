@@ -14,14 +14,15 @@ All three PRs were opened on **2026-12-09** against `monero-project/monero` `mas
 
 | PR | Branch (`origin` / local) | Commit | Diff | Status / Notes |
 |---|---|---|---|---|
-| **[#11851](https://github.com/monero-project/monero/pull/11851)** | `epee-binary-rpc-in-place` | `b0a1f70e0` | 5 files, `+140/-7` | In-place binary HTTP RPC serialization (`size_of_binary()` + `store_to_binary(std::string&)`) + new GTest. |
-| **[#11852](https://github.com/monero-project/monero/pull/11852)** | `rpc-getblocks-inline-output-indices` | `f5747d5c3` | 9 files, `+106/-31` | Fetches `/getblocks.bin` output indices directly inside `BlockchainLMDB::get_blocks_from()` in the same LMDB read txn. |
-| **[#11853](https://github.com/monero-project/monero/pull/11853)** | `blockchain-parallel-block-reads` | `e02792593` | 4 files, `+136/-5` | Parallel deep block-range reads in `Blockchain::find_blockchain_supplement()` via a `Blockchain`-owned `tools::threadpool`. |
+| **[#11851](https://github.com/monero-project/monero/pull/11851)** | `epee-binary-rpc-in-place` | `b0a1f70e0` | 5 files, `+140/-7` | **CLOSED in favor of #8867** (see §1b below: `#8867` won −24.8% warm CPU / −22.1% warm wall on glibc while `#11851` was a wash on glibc due to `mremap()`). |
+| **[#11852](https://github.com/monero-project/monero/pull/11852)** | `rpc-getblocks-inline-output-indices` | `f5747d5c3` | 9 files, `+106/-31` | **OPEN.** Fetches `/getblocks.bin` output indices directly inside `BlockchainLMDB::get_blocks_from()` in the same LMDB read txn. |
+| **[#11853](https://github.com/monero-project/monero/pull/11853)** | `blockchain-parallel-block-reads` | `066836d3a` | 8 files, `+445/-9` | **OPEN.** Parallel deep block-range reads via `Blockchain`-owned `tools::threadpool`, updated in `066836d3a` with shared `BlockchainDB::block_read_budget` + gap-safe serial finish + 4 GTests (`parallel_block_reads.*`) per `@Ap4sh`'s review. |
 
-### Related Existing PRs (Skipped Duplicates — Commented With Benchmarks)
+### Related Existing PRs (Commented With Benchmarks)
 
-| PR | Author | Overlap | Our Comment |
+| PR | Author | Overlap / Context | Our Comment |
 |---|---|---|---|
+| **[#8867](https://github.com/monero-project/monero/pull/8867)** | `vtnerd` | DOMless `replace_serialization` (supersedes `#11851`) | [Benchmark comment](https://github.com/monero-project/monero/pull/8867#issuecomment-7565434219) — glibc `/getblocks.bin` benchmark: −22.1% warm wall (12.00 → 9.35 s), −24.8% warm CPU (10.60 → 7.97 s), −12.2% total CPU; noted `MAP_URI_AUTO_BIN2` follow-up. |
 | **[#11051](https://github.com/monero-project/monero/pull/11051)** | `jpk68` | `--rpc-threads` (overlapped our `patches/0002`) | [Benchmark comment](https://github.com/monero-project/monero/pull/11051#issuecomment-7555614285) — documents the 2-wallet 43 MB/s plateau vs ~380 MB/s aggregate at 8 wallets. |
 | **[#11143](https://github.com/monero-project/monero/pull/11143)** | `jpk68` | Read-write `m_blockchain_lock` (overlapped our `patches/0001`) | [Benchmark + safety comment](https://github.com/monero-project/monero/pull/11143#issuecomment-7555614804) — documents 8-wallet cold 113.5 s → 58.4 s and warns that `get_tx_outputs_gindexs()` needs a `db_rtxn_guard` across `tx_exists()` + `get_tx_amount_output_indices()` under a shared lock. |
 
@@ -83,11 +84,22 @@ Use these notes when responding to maintainer review feedback so critical invari
 ---
 
 ### PR #11853 — `blockchain-parallel-block-reads`
-**Files touched:**
+**Files touched (commits `e02792593` + `066836d3a`):**
 - `src/common/threadpool.h`
+- `src/blockchain_db/blockchain_db.h`
+- `src/blockchain_db/lmdb/db_lmdb.h`
 - `src/blockchain_db/lmdb/db_lmdb.cpp`
+- `src/blockchain_db/testdb.h`
 - `src/cryptonote_core/blockchain.h`
 - `src/cryptonote_core/blockchain.cpp`
+- `tests/unit_tests/blockchain_db.cpp`
+
+**Update from `@Ap4sh` review (`066836d3a`, [reply](https://github.com/monero-project/monero/pull/11853#discussion_r4863443440)):**
+- Added `BlockchainDB::block_read_budget` (`std::atomic<size_t> size, txes; size_t max_size, max_txes;`) as an optional parameter to `get_blocks_from()`.
+- All workers share one budget and stop before starting another block once either aggregate cap is hit (part 0 still satisfies `min_block_count = 3`).
+- On an early stop where `part_size < part_sub_counts[p]` before the merged prefix reaches a global cap, the merge stops before the gap, frees all remaining speculative `parts` immediately (`parts.clear(); parts.shrink_to_fit();`), and finishes the exact remaining tail serially with exact remaining caps (`rem_min`, `rem_blocks`, `rem_txes`, `rem_size`). Bounds aggregate speculative memory to ~1× cap (+ at most 1 in-flight block per worker) instead of `nthreads × cap`.
+- Added 4 GTests (`parallel_block_reads.*` in `tests/unit_tests/blockchain_db.cpp`), verified passing 4/4 in 193 ms on Ubuntu 24.04 x86_64 glibc.
+- Note: if `#11852` merges first, rebasing `#11853` onto `#11852` is a trivial signature merge on `get_blocks_from()` (and allows parallelizing `output_indices` reads too).
 
 **Critical invariants (do NOT break during review revisions!):**
 1. **Why `Blockchain` owns `m_block_read_pool` instead of using `tools::threadpool::getInstanceForIO()`:**
