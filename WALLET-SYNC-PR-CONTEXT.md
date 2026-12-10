@@ -16,7 +16,7 @@ All three PRs were opened on **2026-12-09** against `monero-project/monero` `mas
 |---|---|---|---|---|
 | **[#11851](https://github.com/monero-project/monero/pull/11851)** | `epee-binary-rpc-in-place` | `b0a1f70e0` | 5 files, `+140/-7` | **CLOSED in favor of #8867** (see §1b below: `#8867` won −24.8% warm CPU / −22.1% warm wall on glibc while `#11851` was a wash on glibc due to `mremap()`). |
 | **[#11852](https://github.com/monero-project/monero/pull/11852)** | `rpc-getblocks-inline-output-indices` | `f5747d5c3` | 9 files, `+106/-31` | **OPEN.** Fetches `/getblocks.bin` output indices directly inside `BlockchainLMDB::get_blocks_from()` in the same LMDB read txn. |
-| **[#11853](https://github.com/monero-project/monero/pull/11853)** | `blockchain-parallel-block-reads` | `fd7f228d0` | 9 files, `+506/-19` | **OPEN.** Parallel deep block-range reads via `Blockchain`-owned `tools::threadpool`; updated in `066836d3a` (shared `block_read_budget` + gap-safe serial finish) and `fd7f228d0` (prefix merge before rethrow + local block build + `threadpool::create()` partial-startup cleanup + 5th GTest). |
+| **[#11853](https://github.com/monero-project/monero/pull/11853)** | `blockchain-parallel-block-reads` | `8f35c1f03` | 9 files, `+524/-19` | **OPEN.** Parallel deep block-range reads via `Blockchain`-owned `tools::threadpool`; updated in `066836d3a` (shared `block_read_budget` + gap-safe serial finish), `fd7f228d0` (prefix merge before rethrow + local block build + `threadpool::create()` partial-startup cleanup), and `8f35c1f03` (deterministic 2-part suffix-error test with `budgeted_throws`/`unbudgeted_calls` assertions). |
 
 ### Related Existing PRs (Commented With Benchmarks)
 
@@ -102,6 +102,7 @@ Use these notes when responding to maintainer review feedback so critical invari
   - Merge `parts[p]`'s valid prefix up to the byte/tx/block caps before checking `part_failed[p]`, suppressing speculative suffix errors inside a reached partition once caps are met.
   - Reserve `threads` upfront in `tools::threadpool::create()` and wrap worker spawning in `try` (with `lock` scoped inside) / `catch (...) { destroy(); throw; }` so partial startup joins all created workers cleanly before unwinding.
   - Added 5th GTest `parallel_block_reads.speculative_error_in_suffix_of_reached_part`; verified 16/16 (`5/5 parallel_block_reads.*` + `11/11 threadpool.*`) passing on Ubuntu 24.04 x86_64 glibc.
+- `8f35c1f03` ([reply](https://github.com/monero-project/monero/pull/11853#discussion_r4878560265)): Tightened `speculative_error_in_suffix_of_reached_part` to a deterministic 2-part setup (`max_block_count=191` → 96 + 95 blocks, `max_tx_count=990`, errors at heights 109 / 108) asserting `budgeted_throws == 1` and `unbudgeted_calls == 0` so part 0 cannot fall back to the serial tail; verified 10/10 repeats passing on Ubuntu 24.04 x86_64 glibc.
 - Note: if `#11852` merges first, rebasing `#11853` onto `#11852` is a trivial signature merge on `get_blocks_from()` (and allows parallelizing `output_indices` reads too).
 
 **Critical invariants (do NOT break during review revisions!):**
