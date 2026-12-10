@@ -16,7 +16,7 @@ All three PRs were opened on **2026-12-09** against `monero-project/monero` `mas
 |---|---|---|---|---|
 | **[#11851](https://github.com/monero-project/monero/pull/11851)** | `epee-binary-rpc-in-place` | `b0a1f70e0` | 5 files, `+140/-7` | **CLOSED in favor of #8867** (see §1b below: `#8867` won −24.8% warm CPU / −22.1% warm wall on glibc while `#11851` was a wash on glibc due to `mremap()`). |
 | **[#11852](https://github.com/monero-project/monero/pull/11852)** | `rpc-getblocks-inline-output-indices` | `f5747d5c3` | 9 files, `+106/-31` | **OPEN.** Fetches `/getblocks.bin` output indices directly inside `BlockchainLMDB::get_blocks_from()` in the same LMDB read txn. |
-| **[#11853](https://github.com/monero-project/monero/pull/11853)** | `blockchain-parallel-block-reads` | `066836d3a` | 8 files, `+445/-9` | **OPEN.** Parallel deep block-range reads via `Blockchain`-owned `tools::threadpool`, updated in `066836d3a` with shared `BlockchainDB::block_read_budget` + gap-safe serial finish + 4 GTests (`parallel_block_reads.*`) per `@Ap4sh`'s review. |
+| **[#11853](https://github.com/monero-project/monero/pull/11853)** | `blockchain-parallel-block-reads` | `fd7f228d0` | 9 files, `+506/-19` | **OPEN.** Parallel deep block-range reads via `Blockchain`-owned `tools::threadpool`; updated in `066836d3a` (shared `block_read_budget` + gap-safe serial finish) and `fd7f228d0` (prefix merge before rethrow + local block build + `threadpool::create()` partial-startup cleanup + 5th GTest). |
 
 ### Related Existing PRs (Commented With Benchmarks)
 
@@ -84,8 +84,9 @@ Use these notes when responding to maintainer review feedback so critical invari
 ---
 
 ### PR #11853 — `blockchain-parallel-block-reads`
-**Files touched (commits `e02792593` + `066836d3a`):**
+**Files touched (commits `e02792593` + `066836d3a` + `fd7f228d0`):**
 - `src/common/threadpool.h`
+- `src/common/threadpool.cpp`
 - `src/blockchain_db/blockchain_db.h`
 - `src/blockchain_db/lmdb/db_lmdb.h`
 - `src/blockchain_db/lmdb/db_lmdb.cpp`
@@ -94,11 +95,13 @@ Use these notes when responding to maintainer review feedback so critical invari
 - `src/cryptonote_core/blockchain.cpp`
 - `tests/unit_tests/blockchain_db.cpp`
 
-**Update from `@Ap4sh` review (`066836d3a`, [reply](https://github.com/monero-project/monero/pull/11853#discussion_r4863443440)):**
-- Added `BlockchainDB::block_read_budget` (`std::atomic<size_t> size, txes; size_t max_size, max_txes;`) as an optional parameter to `get_blocks_from()`.
-- All workers share one budget and stop before starting another block once either aggregate cap is hit (part 0 still satisfies `min_block_count = 3`).
-- On an early stop where `part_size < part_sub_counts[p]` before the merged prefix reaches a global cap, the merge stops before the gap, frees all remaining speculative `parts` immediately (`parts.clear(); parts.shrink_to_fit();`), and finishes the exact remaining tail serially with exact remaining caps (`rem_min`, `rem_blocks`, `rem_txes`, `rem_size`). Bounds aggregate speculative memory to ~1× cap (+ at most 1 in-flight block per worker) instead of `nthreads × cap`.
-- Added 4 GTests (`parallel_block_reads.*` in `tests/unit_tests/blockchain_db.cpp`), verified passing 4/4 in 193 ms on Ubuntu 24.04 x86_64 glibc.
+**Updates from `@Ap4sh` reviews (`066836d3a` + `fd7f228d0`):**
+- `066836d3a` ([reply](https://github.com/monero-project/monero/pull/11853#discussion_r4863443440)): Added `BlockchainDB::block_read_budget` + gap-safe serial finish (bounds aggregate speculative memory to ~1× cap instead of `nthreads × cap`).
+- `fd7f228d0` ([reply 1](https://github.com/monero-project/monero/pull/11853#discussion_r4878344833), [reply 2](https://github.com/monero-project/monero/pull/11853#discussion_r4878345181)):
+  - Build each block locally in `BlockchainLMDB::get_blocks_from()` before `blocks.push_back(std::move(current_block))` so a mid-block exception never leaves a partial entry in `parts[p]`.
+  - Merge `parts[p]`'s valid prefix up to the byte/tx/block caps before checking `part_failed[p]`, suppressing speculative suffix errors inside a reached partition once caps are met.
+  - Reserve `threads` upfront in `tools::threadpool::create()` and wrap worker spawning in `try` (with `lock` scoped inside) / `catch (...) { destroy(); throw; }` so partial startup joins all created workers cleanly before unwinding.
+  - Added 5th GTest `parallel_block_reads.speculative_error_in_suffix_of_reached_part`; verified 16/16 (`5/5 parallel_block_reads.*` + `11/11 threadpool.*`) passing on Ubuntu 24.04 x86_64 glibc.
 - Note: if `#11852` merges first, rebasing `#11853` onto `#11852` is a trivial signature merge on `get_blocks_from()` (and allows parallelizing `output_indices` reads too).
 
 **Critical invariants (do NOT break during review revisions!):**
