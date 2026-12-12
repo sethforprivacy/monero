@@ -191,3 +191,12 @@ echo "WALLET-SYNC-PR-CONTEXT.md" >> .git/info/exclude
 ### Fast local compile-check & unit test (via Docker Alpine builder or native toolchain)
 - **Note on `master` + Alpine/musl:** `master` now compiles `src/fcmp_pp/fcmp_pp_rust` via Cargo targeting `*-unknown-linux-gnu` by default, so on a musl container build the C++ object targets directly (`epee`, `obj_common`, `obj_blockchain_db`, `obj_cryptonote_core`, `obj_rpc`, `obj_daemon_rpc_server`) and link `tests/unit_tests/epee_serialization.cpp` against `libepee.a` + `libgtest.a` (or use a glibc Linux / macOS toolchain with Rust installed for a full `daemon` + `unit_tests` link).
 - On this Mac, a cached Docker build volume `monero-master-build` and image `monero-builder:local` already exist for fast incremental C++ checks.
+
+---
+
+## 5. Final Disposition (2026-12-12)
+
+- **#11851:** Closed in favor of `#8867` after glibc benchmarking showed `#8867` achieved −24.8% warm CPU / −22.1% warm wall while `#11851` was a wash on glibc (`mremap()`).
+- **#11852:** Approved by `jpk68` (`ACK f5747d5c3`), closed by Seth; clean standalone diff preserved on branch `rpc-getblocks-inline-output-indices` if anyone picks it up later.
+- **#11853:** Approved by `Ap4sh` (`c4eecb7bd`), closed by Seth after `jpk68` noted that sharing an aggregate cap across `n` workers causes cap-hitting dense ranges (>20 tx/block on 1000-block requests) to fall back to the serial tail for `(n-1)/n` of the work (would need a metadata pre-pass to find the exact cut point before fanning out).
+- **`simple-monerod-docker#289` (`perf/jemalloc-preload`):** Merged and shipped (subsequently bumped to jemalloc 5.4.0 in #290).
